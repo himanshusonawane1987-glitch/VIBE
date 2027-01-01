@@ -44,6 +44,30 @@ service cloud.firestore {
       );
     }
 
+    function spaceDoc(spaceId) {
+      return get(/databases/$(database)/documents/spaces/$(spaceId));
+    }
+
+    function isSpaceMember(spaceId) {
+      return isSignedIn() && request.auth.uid in spaceDoc(spaceId).data.memberUids;
+    }
+
+    function isSpaceOwner(spaceId) {
+      return isSignedIn() && request.auth.uid == spaceDoc(spaceId).data.ownerId;
+    }
+
+    function isSpaceAdmin(spaceId) {
+      let s = spaceDoc(spaceId).data;
+      return isSignedIn() && (request.auth.uid == s.ownerId || request.auth.uid in s.adminUids);
+    }
+
+    function canContributeSpace(spaceId) {
+      let s = spaceDoc(spaceId).data;
+      return isSignedIn()
+        && request.auth.uid in s.memberUids
+        && (!('viewerUids' in s) || !(request.auth.uid in s.viewerUids));
+    }
+
     function isValidUserProfile(data, uid) {
       return data.uid == uid
         && isValidUsername(data.username)
@@ -576,6 +600,7 @@ service cloud.firestore {
           'circle_invite', 'join_approved', 'join_rejected', 'announcement', 'poll', 'event',
           'like', 'comment', 'comment_reply', 'follow', 'follow_request', 'mention', 'reaction',
           'game_invite', 'game_turn', 'game_result', 'game_rematch',
+          'space_invite', 'space_task', 'space_poll', 'space_mention',
           'system_update', 'app_update'
         ]
         && request.resource.data.title is string && request.resource.data.title.size() <= 80
@@ -1096,6 +1121,162 @@ service cloud.firestore {
     match /restrictions/{uid}/list/{targetUid} {
       allow read, create, delete: if isOwner(uid);
       allow update: if false;
+    }
+
+    // 19. Shared Spaces (Prompt 17: strictly private by default, NO public discovery, member & role enforced)
+    match /spaces/{spaceId} {
+      allow read: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberUids is list
+        && request.auth.uid in request.resource.data.memberUids
+        && request.resource.data.memberUids.size() == 1
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 60
+        && (!('description' in request.resource.data) || (request.resource.data.description is string && request.resource.data.description.size() <= 240))
+        && request.resource.data.spaceType in ['family', 'friends', 'study', 'trip', 'custom']
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn() && (
+        // Owner or admin edits space metadata, roles, archive status, or transfers ownership (owner only)
+        (
+          (request.auth.uid == resource.data.ownerId || request.auth.uid in resource.data.adminUids)
+          && (request.resource.data.ownerId == resource.data.ownerId || request.auth.uid == resource.data.ownerId)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() >= 2
+          && request.resource.data.name.size() <= 60
+          && request.resource.data.spaceType in ['family', 'friends', 'study', 'trip', 'custom']
+          && request.resource.data.updatedAt is timestamp
+        )
+        // Self-accepting a pending invite (blocked users denied by invite creation + check below)
+        || (
+          !(request.auth.uid in resource.data.memberUids)
+          && request.auth.uid in request.resource.data.memberUids
+          && !isBlockedEitherWay(request.auth.uid, resource.data.ownerId)
+          && exists(/databases/$(database)/documents/spaceInvites/$(spaceId + '_' + request.auth.uid))
+          && get(/databases/$(database)/documents/spaceInvites/$(spaceId + '_' + request.auth.uid)).data.status == 'accepted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'memberProfiles', 'lastActivityText', 'lastActivityAt', 'updatedAt'])
+        )
+        // Self-leaving (owner must transfer or delete instead)
+        || (
+          request.auth.uid in resource.data.memberUids
+          && request.auth.uid != resource.data.ownerId
+          && !(request.auth.uid in request.resource.data.memberUids)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'adminUids', 'viewerUids', 'updatedAt'])
+        )
+        // Any member updating their own read cursor or last activity summary
+        || (
+          request.auth.uid in resource.data.memberUids
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastReadAtByUid', 'lastActivityText', 'lastActivityAt', 'updatedAt'])
+        )
+      );
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      match /notes/{noteId} {
+        allow read: if isSpaceMember(spaceId);
+        allow create: if canContributeSpace(spaceId)
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 120
+          && request.resource.data.body is string && request.resource.data.body.size() <= 8000
+          && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+          && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+        allow update: if canContributeSpace(spaceId) && (
+          (
+            resource.data.authorUid == request.auth.uid
+            && request.resource.data.authorUid == resource.data.authorUid
+            && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 120
+            && request.resource.data.body is string && request.resource.data.body.size() <= 8000
+          )
+          || (
+            isSpaceAdmin(spaceId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned', 'updatedAt'])
+          )
+        );
+        allow delete: if isSpaceMember(spaceId) && (resource.data.authorUid == request.auth.uid || isSpaceAdmin(spaceId));
+      }
+
+      match /tasks/{taskId} {
+        allow read: if isSpaceMember(spaceId);
+        allow create: if canContributeSpace(spaceId)
+          && request.resource.data.createdByUid == request.auth.uid
+          && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 120
+          && (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 1000))
+          && request.resource.data.priority in ['low', 'medium', 'high']
+          && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+          && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+        allow update: if isSpaceMember(spaceId) && (
+          (
+            canContributeSpace(spaceId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isCompleted', 'completedByUid', 'completedByName', 'completedAt', 'completedSubtasks', 'updatedAt'])
+          )
+          || resource.data.createdByUid == request.auth.uid
+          || isSpaceAdmin(spaceId)
+        );
+        allow delete: if isSpaceMember(spaceId) && (resource.data.createdByUid == request.auth.uid || isSpaceAdmin(spaceId));
+      }
+
+      match /polls/{pollId} {
+        allow read: if isSpaceMember(spaceId);
+        allow create: if canContributeSpace(spaceId)
+          && request.resource.data.createdByUid == request.auth.uid
+          && request.resource.data.question is string && request.resource.data.question.size() >= 2 && request.resource.data.question.size() <= 200
+          && request.resource.data.options is list && request.resource.data.options.size() >= 2 && request.resource.data.options.size() <= 6
+          && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+          && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+        allow update: if isSpaceMember(spaceId) && (
+          (
+            canContributeSpace(spaceId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['optionCounts', 'totalVotes', 'voterNamesByOption', 'updatedAt'])
+          )
+          || (
+            (resource.data.createdByUid == request.auth.uid || isSpaceAdmin(spaceId))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isClosed', 'updatedAt'])
+          )
+        );
+        allow delete: if isSpaceMember(spaceId) && (resource.data.createdByUid == request.auth.uid || isSpaceAdmin(spaceId));
+
+        // Strict 1-vote document per user enforced by doc ID == auth uid
+        match /votes/{voteUid} {
+          allow read: if isSpaceMember(spaceId);
+          allow create, update: if isSpaceMember(spaceId)
+            && voteUid == request.auth.uid
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.selectedIndexes is list;
+          allow delete: if false;
+        }
+      }
+
+      match /activity/{actId} {
+        allow read: if isSpaceMember(spaceId);
+        allow create: if isSpaceMember(spaceId)
+          && request.resource.data.actorUid == request.auth.uid
+          && request.resource.data.summary is string && request.resource.data.summary.size() <= 180
+          && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
+        allow update: if false;
+        allow delete: if isSpaceOwner(spaceId);
+      }
+    }
+
+    match /spaceInvites/{inviteId} {
+      allow read: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid is string
+        && request.resource.data.toUid != request.auth.uid
+        && request.resource.data.spaceId is string
+        && isSpaceAdmin(request.resource.data.spaceId)
+        && !isBlockedEitherWay(request.auth.uid, request.resource.data.toUid)
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn()
+        && resource.data.toUid == request.auth.uid
+        && request.resource.data.status in ['accepted', 'declined']
+        && request.resource.data.fromUid == resource.data.fromUid
+        && request.resource.data.toUid == resource.data.toUid
+        && request.resource.data.spaceId == resource.data.spaceId;
+      allow delete: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
     }
 
     // Default deny everything else
