@@ -175,7 +175,7 @@ service cloud.firestore {
       }
 
       match /private/{docId} {
-        allow read: if isOwner(uid) && docId in ['account', 'preferences'];
+        allow read: if isOwner(uid) && docId in ['account', 'preferences', 'notificationPrefs'];
         allow create, update: if isOwner(uid) && (
           (
             docId == 'account'
@@ -199,8 +199,28 @@ service cloud.firestore {
             && request.resource.data.updatedAt is timestamp
             && request.resource.data.updatedAt <= request.time
           )
+          || (
+            docId == 'notificationPrefs'
+            && (!('mutedChatsJson' in request.resource.data) || (request.resource.data.mutedChatsJson is string && request.resource.data.mutedChatsJson.size() <= 4096))
+            && (!('mutedCirclesJson' in request.resource.data) || (request.resource.data.mutedCirclesJson is string && request.resource.data.mutedCirclesJson.size() <= 4096))
+            && (!('quietHoursJson' in request.resource.data) || (request.resource.data.quietHoursJson is string && request.resource.data.quietHoursJson.size() <= 1024))
+            && request.resource.data.updatedAt is timestamp
+            && request.resource.data.updatedAt <= request.time
+          )
         );
         allow delete: if false;
+
+        match /devices/{deviceId} {
+          allow read, delete: if isOwner(uid) && docId == 'fcmTokens';
+          allow create, update: if isOwner(uid)
+            && docId == 'fcmTokens'
+            && request.resource.data.token is string
+            && request.resource.data.token.size() >= 10
+            && request.resource.data.token.size() <= 512
+            && request.resource.data.platform == 'android'
+            && request.resource.data.updatedAt is timestamp
+            && request.resource.data.updatedAt <= request.time;
+        }
       }
     }
 
@@ -486,12 +506,24 @@ service cloud.firestore {
       allow delete: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
     }
 
-    // 8. In-App Notifications (owner-only read/update)
+    // 8. In-App Notifications (Prompt 08: zero-trust owner-only read/update/delete, validated create)
     match /notifications/{uid}/items/{notifId} {
       allow read: if isOwner(uid);
       allow create: if isSignedIn()
+        && (uid != request.auth.uid || request.resource.data.type == 'system_update')
+        && !isBlockedEitherWay(request.auth.uid, uid)
+        && (!('actorId' in request.resource.data) || request.resource.data.actorId == request.auth.uid)
+        && request.resource.data.type in [
+          'message', 'dm', 'group_message',
+          'circle_invite', 'join_approved', 'join_rejected', 'announcement', 'poll', 'event',
+          'like', 'comment', 'comment_reply', 'follow', 'follow_request', 'mention', 'reaction',
+          'game_invite', 'game_turn', 'game_result', 'game_rematch',
+          'system_update', 'app_update'
+        ]
         && request.resource.data.title is string && request.resource.data.title.size() <= 80
         && request.resource.data.body is string && request.resource.data.body.size() <= 220
+        && (!('targetId' in request.resource.data) || (request.resource.data.targetId is string && request.resource.data.targetId.size() <= 120))
+        && (!('deepLink' in request.resource.data) || (request.resource.data.deepLink is string && request.resource.data.deepLink.size() <= 200))
         && request.resource.data.isRead == false;
       allow update: if isOwner(uid)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
