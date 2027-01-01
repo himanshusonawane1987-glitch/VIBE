@@ -55,9 +55,23 @@ service cloud.firestore {
         && (!('moodEmoji' in data) || (data.moodEmoji is string && data.moodEmoji.size() <= 16))
         && (!('interests' in data) || (data.interests is list && data.interests.size() <= 20))
         && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('isPrivateAccount' in data) || data.isPrivateAccount is bool)
+        && (!('whoCanComment' in data) || data.whoCanComment in ['everyone', 'followers', 'nobody'])
+        && (!('whoCanMessage' in data) || data.whoCanMessage in ['everyone', 'followers', 'nobody'])
+        && (!('hideLikeCounts' in data) || data.hideLikeCounts is bool)
+        && (!('mutedUids' in data) || (data.mutedUids is list && data.mutedUids.size() <= 200))
         && (!('lastSeen' in data) || (data.lastSeen is timestamp && data.lastSeen <= request.time))
         && data.createdAt is timestamp && data.createdAt <= request.time
         && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isFollowing(followerUid, targetUid) {
+      return isSignedIn() && exists(/databases/$(database)/documents/follows/$(followerUid)/following/$(targetUid));
+    }
+
+    function isBlockedEitherWay(a, b) {
+      return exists(/databases/$(database)/documents/blocks/$(a)/list/$(b))
+        || exists(/databases/$(database)/documents/blocks/$(b)/list/$(a));
     }
 
     function isValidConversation(data) {
@@ -138,11 +152,20 @@ service cloud.firestore {
     match /users/{uid} {
       allow get, list: if isSignedIn();
       allow create: if isOwner(uid) && isValidUserProfile(request.resource.data, uid);
-      allow update: if isOwner(uid)
-        && isValidUserProfile(request.resource.data, uid)
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.createdAt == resource.data.createdAt;
+      allow update: if isSignedIn() && (
+        (
+          isOwner(uid)
+          && isValidUserProfile(request.resource.data, uid)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.createdAt == resource.data.createdAt
+        )
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'followingCount', 'postsCount'])
+      );
       allow delete: if false;
+
+      match /hiddenPosts/{postId} {
+        allow read, write: if isOwner(uid);
+      }
 
       match /private/{docId} {
         allow read: if isOwner(uid) && docId == 'account';
@@ -441,6 +464,136 @@ service cloud.firestore {
       allow update: if isOwner(uid)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
       allow delete: if isOwner(uid);
+    }
+
+    // 9. Social Feed Posts, Likes & Nested Comments (Prompt 05)
+    match /posts/{postId} {
+      allow read: if isSignedIn()
+        && !isBlockedEitherWay(request.auth.uid, resource.data.authorUid)
+        && (
+          resource.data.authorUid == request.auth.uid
+          || (resource.data.audience == 'public' && resource.data.authorIsPrivate == false)
+          || (resource.data.audience in ['public', 'followers'] && isFollowing(request.auth.uid, resource.data.authorUid))
+          || (resource.data.audience == 'circle' && resource.data.circleId is string && isCircleMember(resource.data.circleId))
+        );
+      allow create: if isSignedIn()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.audience in ['public', 'followers', 'circle']
+        && request.resource.data.mediaType in ['text', 'image', 'video']
+        && request.resource.data.text is string && request.resource.data.text.size() <= 2000
+        && request.resource.data.isDeleted == false
+        && (!('sizeBytes' in request.resource.data) || request.resource.data.sizeBytes <= 16000000)
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn() && (
+        (
+          resource.data.authorUid == request.auth.uid
+          && request.resource.data.authorUid == resource.data.authorUid
+          && request.resource.data.text is string && request.resource.data.text.size() <= 2000
+        )
+        || (
+          !isBlockedEitherWay(request.auth.uid, resource.data.authorUid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'savesCount', 'viewsCount'])
+        )
+      );
+      allow delete: if isSignedIn() && resource.data.authorUid == request.auth.uid;
+
+      match /likes/{likeUid} {
+        allow read: if isSignedIn();
+        allow create, delete: if isOwner(likeUid);
+      }
+
+      match /comments/{commentId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.authorUid == request.auth.uid
+          && !isBlockedEitherWay(request.auth.uid, get(/databases/$(database)/documents/posts/$(postId)).data.authorUid)
+          && request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 600;
+        allow update: if isSignedIn() && (
+          resource.data.authorUid == request.auth.uid
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedByUids', 'likesCount', 'updatedAt'])
+        );
+        allow delete: if isSignedIn() && resource.data.authorUid == request.auth.uid;
+      }
+    }
+
+    // 10. Saved Posts (owner-only)
+    match /saves/{uid}/items/{postId} {
+      allow read, write: if isOwner(uid);
+    }
+
+    // 11. Follow Graph & Private Account Follow Requests
+    match /follows/{uid}/following/{targetUid} {
+      allow read: if isSignedIn();
+      allow create, delete: if isOwner(uid) || targetUid == request.auth.uid;
+    }
+
+    match /follows/{uid}/followers/{followerUid} {
+      allow read: if isSignedIn();
+      allow create, delete: if isOwner(uid) || followerUid == request.auth.uid;
+    }
+
+    match /followRequests/{reqId} {
+      allow read: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid != request.auth.uid
+        && !isBlockedEitherWay(request.auth.uid, request.resource.data.toUid)
+        && request.resource.data.status == 'pending';
+      allow update: if isSignedIn() && (
+        (resource.data.fromUid == request.auth.uid && request.resource.data.status == 'cancelled')
+        || (resource.data.toUid == request.auth.uid && request.resource.data.status in ['accepted', 'rejected'])
+      );
+      allow delete: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+    }
+
+    // 12. Unified 24h Ephemeral Engine (Moments & Stories — server-time expiry!)
+    match /ephemeralItems/{itemId} {
+      allow read: if isSignedIn()
+        && (resource.data.expiresAt > request.time || resource.data.authorUid == request.auth.uid)
+        && !isBlockedEitherWay(request.auth.uid, resource.data.authorUid)
+        && (
+          resource.data.authorUid == request.auth.uid
+          || (resource.data.audience == 'public' && resource.data.authorIsPrivate == false)
+          || isFollowing(request.auth.uid, resource.data.authorUid)
+        );
+      allow create: if isSignedIn()
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.surface in ['moment', 'story']
+        && request.resource.data.mediaType in ['text', 'image', 'video']
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(25, 'h');
+      allow update: if isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount', 'reactionsCount']);
+      allow delete: if isSignedIn() && resource.data.authorUid == request.auth.uid;
+
+      match /views/{viewerUid} {
+        allow read: if isSignedIn() && (viewerUid == request.auth.uid || get(/databases/$(database)/documents/ephemeralItems/$(itemId)).data.authorUid == request.auth.uid);
+        allow create: if isOwner(viewerUid);
+      }
+
+      match /reactions/{reactorUid} {
+        allow read: if isSignedIn() && (reactorUid == request.auth.uid || get(/databases/$(database)/documents/ephemeralItems/$(itemId)).data.authorUid == request.auth.uid);
+        allow create, update: if isOwner(reactorUid);
+      }
+    }
+
+    // 13. Blocks (owner writes; target may get to support security rule checks)
+    match /blocks/{uid}/list/{targetUid} {
+      allow get: if isOwner(uid) || targetUid == request.auth.uid;
+      allow list: if isOwner(uid);
+      allow create, delete: if isOwner(uid);
+    }
+
+    // 14. Reports (create-only; no client read/list)
+    match /reports/{reportId} {
+      allow read: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.targetType in ['post', 'user', 'comment', 'story', 'moment']
+        && request.resource.data.reason is string && request.resource.data.reason.size() >= 2 && request.resource.data.reason.size() <= 80;
+      allow update, delete: if false;
     }
 
     // Default deny everything else
