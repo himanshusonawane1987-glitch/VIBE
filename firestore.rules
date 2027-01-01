@@ -200,6 +200,9 @@ service cloud.firestore {
             && (!('profileBgId' in request.resource.data) || request.resource.data.profileBgId in ['none', 'lavender_mist', 'peach_dawn', 'mint_breeze', 'sky_horizon', 'rose_cloud', 'sunset_glow', 'midnight_silk', 'soft_dots', 'fine_grid', 'custom_photo'])
             && (!('profileBgUrl' in request.resource.data) || (request.resource.data.profileBgUrl is string && request.resource.data.profileBgUrl.size() <= 600))
             && (!('chatBubbleStyleId' in request.resource.data) || request.resource.data.chatBubbleStyleId in ['frosted', 'lavender_tint', 'peach_tint', 'mint_tint', 'sky_tint', 'rose_tint', 'high_contrast'])
+            && (!('appLanguage' in request.resource.data) || request.resource.data.appLanguage in ['system', 'en', 'hi', 'mr'])
+            && (!('highContrast' in request.resource.data) || request.resource.data.highContrast is bool)
+            && (!('reduceTransparency' in request.resource.data) || request.resource.data.reduceTransparency is bool)
             && (!('perChatThemesJson' in request.resource.data) || (request.resource.data.perChatThemesJson is string && request.resource.data.perChatThemesJson.size() <= 8192))
             && (!('friendNicknamesJson' in request.resource.data) || (request.resource.data.friendNicknamesJson is string && request.resource.data.friendNicknamesJson.size() <= 4096))
             && request.resource.data.updatedAt is timestamp
