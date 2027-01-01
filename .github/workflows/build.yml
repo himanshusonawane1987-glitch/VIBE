@@ -63,9 +63,11 @@ jobs:
                   continue
               for m in re.finditer(r"storeFile\s*=?\s*(?:file|rootProject\.file)?\s*\(?\s*['\"]([^'\"]+)['\"]", txt):
                   rel = m.group(1)
+                  for var in ('${rootDir}', '$rootDir', '${project.rootDir}', '${rootProject.projectDir}', '${projectDir}'):
+                      rel = rel.replace(var, '.')
                   target = pathlib.Path(rel)
                   if not target.is_absolute():
-                      target = (gf.parent / rel).resolve()
+                      target = (pathlib.Path('.') / rel).resolve() if rel.startswith('./') or rel.startswith('.\\') else (gf.parent / rel).resolve()
                   print('Signing keystore referenced:', target)
                   if target.exists():
                       continue
