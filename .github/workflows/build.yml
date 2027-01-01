@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -97,9 +100,29 @@ jobs:
           fi
           find . -name "*.apk" -type f
 
+      - name: Prepare release APK
+        run: |
+          APK=$(find app-src -path "*outputs/apk/debug/*.apk" -type f | head -n 1)
+          echo "APK: $APK"
+          test -n "$APK"
+          cp "$APK" app-debug.apk
+          ls -lh app-debug.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: app-src/**/outputs/apk/debug/*.apk
+          path: app-debug.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release v1.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0 >/dev/null 2>&1; then
+            gh release upload v1.0 app-debug.apk --clobber
+            gh release edit v1.0 --title "VIBE v1.0" --notes "VIBE Prompt 02"
+          else
+            gh release create v1.0 app-debug.apk --title "VIBE v1.0" --notes "VIBE Prompt 02"
+          fi
+          echo "Release APK: https://github.com/${{ github.repository }}/releases/download/v1.0/app-debug.apk"
