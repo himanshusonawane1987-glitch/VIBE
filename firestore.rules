@@ -983,6 +983,25 @@ service cloud.firestore {
       }
     }
 
+    // 15. Beta Feedback Inbox (Prompt 13: create-only, strictly validated, zero client read/list/update/delete)
+    // Owner reviews and triages entries in Firebase Console (docs/qc_process.md).
+    match /feedback/{feedbackId} {
+      allow read, update, delete: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.category in ['bug', 'suggestion', 'crash', 'performance']
+        && request.resource.data.severity in ['critical', 'high', 'medium', 'low']
+        && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 100
+        && request.resource.data.steps is string && request.resource.data.steps.size() >= 1 && request.resource.data.steps.size() <= 1500
+        && request.resource.data.appVersion is string && request.resource.data.appVersion.size() <= 40
+        && request.resource.data.screenshotAttached is bool
+        && request.resource.data.status == 'new'
+        && (!('deviceModel' in request.resource.data) || (request.resource.data.deviceModel is string && request.resource.data.deviceModel.size() <= 80))
+        && (!('androidVersion' in request.resource.data) || (request.resource.data.androidVersion is string && request.resource.data.androidVersion.size() <= 40))
+        && (!('diagnostics' in request.resource.data) || (request.resource.data.diagnostics is string && request.resource.data.diagnostics.size() <= 1000))
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
