@@ -112,8 +112,9 @@ service cloud.firestore {
         && data.type in ['text', 'image', 'video', 'document', 'voice']
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
         && data.participantUids is list
-        && data.participantUids.size() >= 1 && data.participantUids.size() <= 50
+        && request.resource.data.participantUids.size() >= 1 && request.resource.data.participantUids.size() <= 50
         && request.auth.uid in data.participantUids
+        && request.auth.uid in getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.participantUids
         && data.isEdited is bool && data.isEdited == false
         && data.isDeleted is bool && data.isDeleted == false
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1000))
@@ -166,7 +167,12 @@ service cloud.firestore {
           && request.resource.data.uid == resource.data.uid
           && request.resource.data.createdAt == resource.data.createdAt
         )
-        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'followingCount', 'postsCount'])
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'followingCount', 'postsCount'])
+          && (!('followersCount' in request.resource.data) || (request.resource.data.followersCount is int && request.resource.data.followersCount >= 0))
+          && (!('followingCount' in request.resource.data) || (request.resource.data.followingCount is int && request.resource.data.followingCount >= 0))
+          && (!('postsCount' in request.resource.data) || (request.resource.data.postsCount is int && request.resource.data.postsCount >= 0))
+        )
       );
       allow delete: if false;
 
@@ -499,6 +505,11 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
       allow create: if isSignedIn()
         && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid is string
+        && request.resource.data.toUid != request.auth.uid
+        && request.resource.data.circleId is string
+        && isCircleMember(request.resource.data.circleId)
+        && !isBlockedEitherWay(request.auth.uid, request.resource.data.toUid)
         && request.resource.data.status == 'pending';
       allow update: if isSignedIn()
         && resource.data.toUid == request.auth.uid
@@ -558,6 +569,11 @@ service cloud.firestore {
         || (
           !isBlockedEitherWay(request.auth.uid, resource.data.authorUid)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'savesCount', 'viewsCount'])
+          && (!('likesCount' in request.resource.data) || (request.resource.data.likesCount is int && request.resource.data.likesCount >= 0))
+          && (!('commentsCount' in request.resource.data) || (request.resource.data.commentsCount is int && request.resource.data.commentsCount >= 0))
+          && (!('sharesCount' in request.resource.data) || (request.resource.data.sharesCount is int && request.resource.data.sharesCount >= 0))
+          && (!('savesCount' in request.resource.data) || (request.resource.data.savesCount is int && request.resource.data.savesCount >= 0))
+          && (!('viewsCount' in request.resource.data) || (request.resource.data.viewsCount is int && request.resource.data.viewsCount >= 0))
         )
       );
       allow delete: if isSignedIn() && resource.data.authorUid == request.auth.uid;
@@ -629,7 +645,9 @@ service cloud.firestore {
         && request.resource.data.expiresAt > request.time
         && request.resource.data.expiresAt <= request.time + duration.value(25, 'h');
       allow update: if isSignedIn()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount', 'reactionsCount']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount', 'reactionsCount'])
+        && (!('viewsCount' in request.resource.data) || (request.resource.data.viewsCount is int && request.resource.data.viewsCount >= 0))
+        && (!('reactionsCount' in request.resource.data) || (request.resource.data.reactionsCount is int && request.resource.data.reactionsCount >= 0));
       allow delete: if isSignedIn() && resource.data.authorUid == request.auth.uid;
 
       match /views/{viewerUid} {
