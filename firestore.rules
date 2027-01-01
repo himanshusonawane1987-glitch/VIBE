@@ -50,10 +50,17 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && data.displayNameLower is string && data.displayNameLower.size() <= 60
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 220))
-        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 600))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 600))
         && (!('mood' in data) || (data.mood is string && data.mood.size() <= 40))
         && (!('moodEmoji' in data) || (data.moodEmoji is string && data.moodEmoji.size() <= 16))
         && (!('interests' in data) || (data.interests is list && data.interests.size() <= 20))
+        && (!('links' in data) || (data.links is list && data.links.size() <= 5))
+        && (!('avatarFrameId' in data) || data.avatarFrameId in ['none', 'glass_ring', 'gradient_ring', 'aura_halo', 'pearl_beads', 'aurora_sweep', 'bloom_petals', 'starlight'])
+        && (!('profileBgId' in data) || data.profileBgId in ['none', 'lavender_mist', 'peach_dawn', 'mint_breeze', 'sky_horizon', 'rose_cloud', 'sunset_glow', 'midnight_silk', 'soft_dots', 'fine_grid', 'custom_photo'])
+        && (!('profileBgUrl' in data) || (data.profileBgUrl is string && data.profileBgUrl.size() <= 600))
+        && (!('profileThemeId' in data) || data.profileThemeId in ['lavender', 'pearl', 'peach', 'mint', 'sky', 'rose', 'midnight', 'sunset'])
+        && (!('profileAccentId' in data) || data.profileAccentId in ['theme', 'lavender', 'peach', 'mint', 'sky', 'rose', 'amber', 'slate'])
         && (!('isOnline' in data) || data.isOnline is bool)
         && (!('isPrivateAccount' in data) || data.isPrivateAccount is bool)
         && (!('whoCanComment' in data) || data.whoCanComment in ['everyone', 'followers', 'nobody'])
@@ -168,13 +175,31 @@ service cloud.firestore {
       }
 
       match /private/{docId} {
-        allow read: if isOwner(uid) && docId == 'account';
-        allow create, update: if isOwner(uid)
-          && (docId == 'account')
-          && request.resource.data.email is string
-          && request.resource.data.email.size() <= 180
-          && request.resource.data.updatedAt is timestamp
-          && request.resource.data.updatedAt <= request.time;
+        allow read: if isOwner(uid) && docId in ['account', 'preferences'];
+        allow create, update: if isOwner(uid) && (
+          (
+            docId == 'account'
+            && request.resource.data.email is string
+            && request.resource.data.email.size() <= 180
+            && request.resource.data.updatedAt is timestamp
+            && request.resource.data.updatedAt <= request.time
+          )
+          || (
+            docId == 'preferences'
+            && (!('themeId' in request.resource.data) || request.resource.data.themeId in ['lavender', 'pearl', 'peach', 'mint', 'sky', 'rose', 'midnight', 'sunset'])
+            && (!('accentId' in request.resource.data) || request.resource.data.accentId in ['theme', 'lavender', 'peach', 'mint', 'sky', 'rose', 'amber', 'slate'])
+            && (!('cornerStyleId' in request.resource.data) || request.resource.data.cornerStyleId in ['crisp', 'soft', 'rounded'])
+            && (!('avatarFrameId' in request.resource.data) || request.resource.data.avatarFrameId in ['none', 'glass_ring', 'gradient_ring', 'aura_halo', 'pearl_beads', 'aurora_sweep', 'bloom_petals', 'starlight'])
+            && (!('homeBgId' in request.resource.data) || request.resource.data.homeBgId in ['none', 'lavender_mist', 'peach_dawn', 'mint_breeze', 'sky_horizon', 'rose_cloud', 'sunset_glow', 'midnight_silk', 'soft_dots', 'fine_grid', 'custom_photo'])
+            && (!('profileBgId' in request.resource.data) || request.resource.data.profileBgId in ['none', 'lavender_mist', 'peach_dawn', 'mint_breeze', 'sky_horizon', 'rose_cloud', 'sunset_glow', 'midnight_silk', 'soft_dots', 'fine_grid', 'custom_photo'])
+            && (!('profileBgUrl' in request.resource.data) || (request.resource.data.profileBgUrl is string && request.resource.data.profileBgUrl.size() <= 600))
+            && (!('chatBubbleStyleId' in request.resource.data) || request.resource.data.chatBubbleStyleId in ['frosted', 'lavender_tint', 'peach_tint', 'mint_tint', 'sky_tint', 'rose_tint', 'high_contrast'])
+            && (!('perChatThemesJson' in request.resource.data) || (request.resource.data.perChatThemesJson is string && request.resource.data.perChatThemesJson.size() <= 8192))
+            && (!('friendNicknamesJson' in request.resource.data) || (request.resource.data.friendNicknamesJson is string && request.resource.data.friendNicknamesJson.size() <= 4096))
+            && request.resource.data.updatedAt is timestamp
+            && request.resource.data.updatedAt <= request.time
+          )
+        );
         allow delete: if false;
       }
     }
@@ -318,8 +343,15 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && !(request.auth.uid in resource.data.bannedUids)
         && (
-          // Owner/Admin settings, ownership transfer, role updates
-          (request.auth.uid == resource.data.ownerId || request.auth.uid in resource.data.adminUids)
+          // Owner/Admin settings, theme/bg customization, ownership transfer, role updates
+          (
+            (request.auth.uid == resource.data.ownerId || request.auth.uid in resource.data.adminUids)
+            && (!('themeId' in request.resource.data) || request.resource.data.themeId in ['lavender', 'pearl', 'peach', 'mint', 'sky', 'rose', 'midnight', 'sunset'])
+            && (!('accentId' in request.resource.data) || request.resource.data.accentId in ['theme', 'lavender', 'peach', 'mint', 'sky', 'rose', 'amber', 'slate'])
+            && (!('bgId' in request.resource.data) || request.resource.data.bgId in ['none', 'lavender_mist', 'peach_dawn', 'mint_breeze', 'sky_horizon', 'rose_cloud', 'sunset_glow', 'midnight_silk', 'soft_dots', 'fine_grid', 'custom_photo'])
+            && (!('announcementStyle' in request.resource.data) || request.resource.data.announcementStyle in ['card', 'banner', 'minimal'])
+            && (!('coverUrl' in request.resource.data) || (request.resource.data.coverUrl is string && request.resource.data.coverUrl.size() <= 600))
+          )
           // Moderator removing/banning members
           || (
             request.auth.uid in resource.data.moderatorUids
