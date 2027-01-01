@@ -596,6 +596,191 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // 15. Multiplayer Games (Prompt 06 — Spark free tier, zero Cloud Functions)
+    // Helper: checks if caller is the current turn player on an active turn-based room
+    function isRoomParticipant(roomData) {
+      return isSignedIn() && (request.auth.uid in roomData.participantUids);
+    }
+
+    function isRoomHost(roomData) {
+      return isSignedIn() && roomData.hostUid == request.auth.uid;
+    }
+
+    match /gameRooms/{roomId} {
+      allow get: if isSignedIn() && (
+        isRoomParticipant(resource.data)
+        || resource.data.status == 'lobby'
+        || (resource.data.isPublic == true && resource.data.status == 'playing')
+      );
+      allow list: if isSignedIn() && (
+        isRoomParticipant(resource.data)
+        || (resource.data.isPublic == true && resource.data.status == 'lobby')
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.gameType in ['tictactoe', 'quiz', 'word', 'emoji', 'this_or_that', 'who_knows_me']
+        && request.resource.data.status == 'lobby'
+        && request.resource.data.maxPlayers is int
+        && request.resource.data.maxPlayers >= 2
+        && request.resource.data.maxPlayers <= 8
+        && request.resource.data.totalRounds is int
+        && request.resource.data.totalRounds >= 1
+        && request.resource.data.totalRounds <= 10
+        && request.resource.data.roomCode is string
+        && request.resource.data.roomCode.size() == 6
+        && request.auth.uid in request.resource.data.participantUids
+        && request.resource.data.participantUids.size() == 1
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+      allow update: if isSignedIn() && (
+        // (a) Self-join a public lobby or private lobby with room code (bounded by maxPlayers)
+        (
+          resource.data.status == 'lobby'
+          && !(request.auth.uid in resource.data.participantUids)
+          && request.auth.uid in request.resource.data.participantUids
+          && request.resource.data.participantUids.size() == resource.data.participantUids.size() + 1
+          && request.resource.data.participantUids.size() <= resource.data.maxPlayers
+          && request.resource.data.hostUid == resource.data.hostUid
+          && request.resource.data.gameType == resource.data.gameType
+        )
+        // (b) Spectator self-join on an active public game
+        || (
+          resource.data.status == 'playing'
+          && resource.data.isPublic == true
+          && !(request.auth.uid in resource.data.spectatorUids)
+          && request.auth.uid in request.resource.data.spectatorUids
+          && request.resource.data.spectatorUids.size() <= 16
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['spectatorUids', 'players', 'updatedAt'])
+        )
+        // (c) Host controls (start, kick, migrate host, close, rematch reset)
+        || (
+          isRoomHost(resource.data)
+          && request.resource.data.gameType == resource.data.gameType
+          && request.resource.data.roomCode == resource.data.roomCode
+        )
+        // (d) Participant leave/forfeit or ready toggle in lobby
+        || (
+          isRoomParticipant(resource.data)
+          && (
+            (resource.data.status == 'lobby' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['players', 'participantUids', 'hostUid', 'status', 'updatedAt']))
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['players', 'participantUids', 'hostUid', 'status', 'winnerUid', 'winnerName', 'finishedAt', 'updatedAt']) && !(request.auth.uid in request.resource.data.participantUids))
+          )
+        )
+        // (e) Turn-based active move enforcement (TicTacToe & Word)
+        || (
+          isRoomParticipant(resource.data)
+          && resource.data.status == 'playing'
+          && resource.data.gameType in ['tictactoe', 'word']
+          && resource.data.currentTurnUid == request.auth.uid
+          && request.resource.data.roundIndex >= resource.data.roundIndex
+          && request.resource.data.roundIndex <= resource.data.totalRounds
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.updatedAt <= request.time + duration.value(5, 'm')
+          && request.resource.data.hostUid == resource.data.hostUid
+          && request.resource.data.gameType == resource.data.gameType
+        )
+        // (f) Simultaneous / vote / buzz / guess rounds (Quiz, Emoji, ThisOrThat, WhoKnowsMe)
+        || (
+          isRoomParticipant(resource.data)
+          && resource.data.status in ['playing', 'finished']
+          && resource.data.gameType in ['quiz', 'emoji', 'this_or_that', 'who_knows_me']
+          && request.resource.data.hostUid == resource.data.hostUid
+          && request.resource.data.gameType == resource.data.gameType
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'players', 'scores', 'roundAnswers', 'roundSubmissions', 'roundWinnerUid', 'roundWinnerName',
+            'roundRevealed', 'roundIndex', 'roundPromptId', 'roundStartedAt', 'roundDeadlineEpochMs',
+            'subjectUid', 'status', 'winnerUid', 'winnerName', 'finishedAt', 'rematchRequestedBy', 'updatedAt'
+          ])
+        )
+        // (g) Rematch request flag from any participant on a finished game
+        || (
+          isRoomParticipant(resource.data)
+          && resource.data.status == 'finished'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rematchRequestedBy', 'status', 'updatedAt'])
+        )
+      );
+      allow delete: if isSignedIn()
+        && isRoomHost(resource.data)
+        && resource.data.status in ['lobby', 'closed']
+        && resource.data.participantUids.size() <= 1;
+    }
+
+    // Minimal get-only room code lookup (prevents listing private rooms)
+    match /roomCodes/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && code.size() == 6
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.roomId is string;
+      allow update: if false;
+      allow delete: if isSignedIn() && resource.data.hostUid == request.auth.uid;
+    }
+
+    match /gameInvites/{inviteId} {
+      allow read: if isSignedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid != request.auth.uid
+        && !isBlockedEitherWay(request.auth.uid, request.resource.data.toUid)
+        && request.resource.data.status == 'pending'
+        && request.resource.data.gameType in ['tictactoe', 'quiz', 'word', 'emoji', 'this_or_that', 'who_knows_me']
+        && request.resource.data.roomId is string
+        && request.resource.data.roomCode is string;
+      allow update: if isSignedIn() && (
+        (resource.data.toUid == request.auth.uid && request.resource.data.status in ['accepted', 'declined'])
+        || (resource.data.fromUid == request.auth.uid && request.resource.data.status == 'cancelled')
+      );
+      allow delete: if isSignedIn()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+    }
+
+    match /gameStats/{uid} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.played is int && request.resource.data.played >= 0 && request.resource.data.played <= 10
+        && request.resource.data.won is int && request.resource.data.won >= 0 && request.resource.data.won <= request.resource.data.played
+        && request.resource.data.totalPoints is int && request.resource.data.totalPoints >= 0 && request.resource.data.totalPoints <= 5000;
+      allow update: if isOwner(uid)
+        && request.resource.data.played >= resource.data.played
+        && request.resource.data.played - resource.data.played <= 2
+        && request.resource.data.won >= resource.data.won
+        && request.resource.data.won - resource.data.won <= 2
+        && request.resource.data.totalPoints >= resource.data.totalPoints
+        && request.resource.data.totalPoints - resource.data.totalPoints <= 5000;
+    }
+
+    match /gameHistory/{uid}/matches/{matchId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.gameType in ['tictactoe', 'quiz', 'word', 'emoji', 'this_or_that', 'who_knows_me']
+        && request.resource.data.result in ['win', 'loss', 'draw', 'forfeit']
+        && request.resource.data.score is int && request.resource.data.score >= 0 && request.resource.data.score <= 5000;
+      allow update, delete: if false;
+    }
+
+    match /leaderboards/{gameKey}/entries/{uid} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(uid)
+        && gameKey in ['overall', 'tictactoe', 'quiz', 'word', 'emoji', 'this_or_that', 'who_knows_me']
+        && request.resource.data.uid == uid
+        && request.resource.data.wins is int && request.resource.data.wins >= 0 && request.resource.data.wins <= 5
+        && request.resource.data.played is int && request.resource.data.played >= 0 && request.resource.data.played <= 5
+        && request.resource.data.points is int && request.resource.data.points >= 0 && request.resource.data.points <= 5000;
+      allow update: if isOwner(uid)
+        && gameKey in ['overall', 'tictactoe', 'quiz', 'word', 'emoji', 'this_or_that', 'who_knows_me']
+        && request.resource.data.wins >= resource.data.wins
+        && request.resource.data.wins - resource.data.wins <= 2
+        && request.resource.data.played >= resource.data.played
+        && request.resource.data.played - resource.data.played <= 2
+        && request.resource.data.points >= resource.data.points
+        && request.resource.data.points - resource.data.points <= 5000;
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
