@@ -933,6 +933,38 @@ service cloud.firestore {
       );
     }
 
+    // 14. VIBE AI Assistant History (Prompt 10: strictly owner-only, validated roles & lengths)
+    match /aiConversations/{uid}/threads/{threadId} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 1
+        && request.resource.data.title.size() <= 80
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isOwner(uid)
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 1
+        && request.resource.data.title.size() <= 80
+        && request.resource.data.updatedAt is timestamp;
+      allow delete: if isOwner(uid);
+
+      match /messages/{messageId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.role in ['user', 'model']
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1
+          && request.resource.data.text.size() <= 8000
+          && (!('reported' in request.resource.data) || request.resource.data.reported is bool)
+          && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
+        allow update: if isOwner(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reported'])
+          && request.resource.data.reported is bool;
+        allow delete: if isOwner(uid);
+      }
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
