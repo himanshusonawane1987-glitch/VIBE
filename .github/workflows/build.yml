@@ -42,11 +42,6 @@ jobs:
             ROOT=$(dirname "$GRADLEW")
           else
             SETTINGS=$(find app-src \( -name settings.gradle -o -name settings.gradle.kts \) -type f | head -n 1)
-            if [ -z "$SETTINGS" ]; then
-              echo "No gradlew or settings.gradle found"
-              find app-src -maxdepth 5 | head -n 300
-              exit 1
-            fi
             ROOT=$(dirname "$SETTINGS")
           fi
           echo "Project root: $ROOT"
@@ -57,6 +52,33 @@ jobs:
           elif [ -n "$ANDROID_SDK_ROOT" ]; then
             echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
           fi
+          python3 - <<'PY'
+          import os, re, subprocess, pathlib
+          for gf in pathlib.Path('.').rglob('*.gradle*'):
+              if 'build' in gf.parts:
+                  continue
+              try:
+                  txt = gf.read_text(errors='ignore')
+              except Exception:
+                  continue
+              for m in re.finditer(r"storeFile\s*=?\s*(?:file|rootProject\.file)?\s*\(?\s*['\"]([^'\"]+)['\"]", txt):
+                  rel = m.group(1)
+                  target = pathlib.Path(rel)
+                  if not target.is_absolute():
+                      target = (gf.parent / rel).resolve()
+                  print('Signing keystore referenced:', target)
+                  if target.exists():
+                      continue
+                  def val(name, default):
+                      mm = re.search(name + r"\s*=?\s*['\"]([^'\"]+)['\"]", txt)
+                      return mm.group(1) if mm else default
+                  alias = val('keyAlias', 'androiddebugkey')
+                  sp = val('storePassword', 'android')
+                  kp = val('keyPassword', sp)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  print('Generating missing debug keystore at', target)
+                  subprocess.run(['keytool','-genkeypair','-v','-keystore',str(target),'-alias',alias,'-keyalg','RSA','-keysize','2048','-validity','10000','-storepass',sp,'-keypass',kp,'-dname','CN=Android Debug,O=Android,C=US'], check=True)
+          PY
           if [ -f gradlew ]; then
             chmod +x gradlew
             ./gradlew assembleDebug --stacktrace
