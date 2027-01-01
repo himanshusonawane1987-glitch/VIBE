@@ -845,6 +845,94 @@ service cloud.firestore {
         && request.resource.data.points - resource.data.points <= 5000;
     }
 
+    // 13. Memory Vault Albums & Memories (Prompt 09: private by default, owner + shared role enforcement)
+    match /vaultAlbums/{albumId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid
+        || (
+          request.auth.uid in resource.data.sharedWithUids
+          && !isBlockedEitherWay(request.auth.uid, resource.data.ownerUid)
+        )
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.isPrivate == true
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 2
+        && request.resource.data.title.size() <= 60
+        && (!('description' in request.resource.data) || (request.resource.data.description is string && request.resource.data.description.size() <= 300))
+        && request.resource.data.sharedWithUids is list
+        && request.resource.data.sharedWithUids.size() == 0
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn() && (
+        (
+          resource.data.ownerUid == request.auth.uid
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.title is string
+          && request.resource.data.title.size() >= 2
+          && request.resource.data.title.size() <= 60
+          && request.resource.data.updatedAt is timestamp
+        )
+        || (
+          request.auth.uid in resource.data.sharedWithUids
+          && resource.data.sharedRoles[request.auth.uid] == 'contributor'
+          && !isBlockedEitherWay(request.auth.uid, resource.data.ownerUid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memoryCount', 'totalBytes', 'updatedAt'])
+        )
+      );
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /vaultMemories/{memoryId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid
+        || (
+          request.auth.uid in resource.data.sharedWithUids
+          && !isBlockedEitherWay(request.auth.uid, resource.data.ownerUid)
+        )
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.albumId is string
+        && exists(/databases/$(database)/documents/vaultAlbums/$(request.resource.data.albumId))
+        && (
+          get(/databases/$(database)/documents/vaultAlbums/$(request.resource.data.albumId)).data.ownerUid == request.auth.uid
+          || (
+            request.auth.uid in get(/databases/$(database)/documents/vaultAlbums/$(request.resource.data.albumId)).data.sharedWithUids
+            && get(/databases/$(database)/documents/vaultAlbums/$(request.resource.data.albumId)).data.sharedRoles[request.auth.uid] == 'contributor'
+            && !isBlockedEitherWay(request.auth.uid, get(/databases/$(database)/documents/vaultAlbums/$(request.resource.data.albumId)).data.ownerUid)
+          )
+        )
+        && request.resource.data.type in ['photo', 'video', 'note', 'voice']
+        && (!('caption' in request.resource.data) || (request.resource.data.caption is string && request.resource.data.caption.size() <= 2000))
+        && request.resource.data.sizeBytes is int
+        && request.resource.data.sizeBytes >= 0
+        && request.resource.data.sizeBytes <= 16000000
+        && request.resource.data.isTrashed == false
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn() && (
+        (
+          resource.data.ownerUid == request.auth.uid
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.albumId == resource.data.albumId
+        )
+        || (
+          exists(/databases/$(database)/documents/vaultAlbums/$(resource.data.albumId))
+          && get(/databases/$(database)/documents/vaultAlbums/$(resource.data.albumId)).data.ownerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sharedWithUids', 'sharedRoles', 'updatedAt'])
+        )
+      );
+      allow delete: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid
+        || (
+          exists(/databases/$(database)/documents/vaultAlbums/$(resource.data.albumId))
+          && get(/databases/$(database)/documents/vaultAlbums/$(resource.data.albumId)).data.ownerUid == request.auth.uid
+        )
+      );
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
