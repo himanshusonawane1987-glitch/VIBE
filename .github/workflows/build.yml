@@ -115,14 +115,14 @@ jobs:
           path: app-debug.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.5
+      - name: Publish GitHub Release v1.7
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.5 >/dev/null 2>&1; then
-            gh release upload v1.5 app-debug.apk --clobber
-            gh release edit v1.5 --title "VIBE v1.5" --notes "Discover Posts Stories"
+          if gh release view v1.7 >/dev/null 2>&1; then
+            gh release upload v1.7 app-debug.apk --clobber
+            gh release edit v1.7 --title "VIBE v1.7" --notes "Navbar Login animation"
           else
-            gh release create v1.5 app-debug.apk --title "VIBE v1.5" --notes "Discover Posts Stories"
+            gh release create v1.7 app-debug.apk --title "VIBE v1.7" --notes "Navbar Login animation"
           fi
-          echo "Release APK: https://github.com/${{ github.repository }}/releases/download/v1.5/app-debug.apk"
+          echo "Release APK: https://github.com/${{ github.repository }}/releases/download/v1.7/app-debug.apk"
