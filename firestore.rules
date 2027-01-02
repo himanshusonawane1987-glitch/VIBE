@@ -1466,6 +1466,23 @@ service cloud.firestore {
       allow delete: if isOwner(uid);
     }
 
+    // 22. Creator Studio Drafts (Prompt 20: strictly owner-only; never readable by other users)
+    // Published posts & stories continue to use /posts (§9) and /ephemeralItems (§12)
+    // with existing author-ownership, visibility, block, and 24h server-time expiry rules.
+    match /creatorDrafts/{uid}/items/{draftId} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.kind in ['post', 'story', 'video']
+        && request.resource.data.caption is string && request.resource.data.caption.size() <= 2000
+        && (!('overlayText' in request.resource.data) || (request.resource.data.overlayText is string && request.resource.data.overlayText.size() <= 200))
+        && request.resource.data.audience in ['public', 'followers', 'circle']
+        && request.resource.data.status in ['draft', 'published']
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.updatedAt <= request.time;
+      allow delete: if isOwner(uid);
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
