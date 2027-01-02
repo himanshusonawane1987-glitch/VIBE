@@ -601,6 +601,7 @@ service cloud.firestore {
           'like', 'comment', 'comment_reply', 'follow', 'follow_request', 'mention', 'reaction',
           'game_invite', 'game_turn', 'game_result', 'game_rematch',
           'space_invite', 'space_task', 'space_poll', 'space_mention',
+          'event_invite', 'event_rsvp', 'event_update', 'event_cancelled', 'event_reminder', 'event_comment',
           'system_update', 'app_update'
         ]
         && request.resource.data.title is string && request.resource.data.title.size() <= 80
@@ -746,7 +747,7 @@ service cloud.firestore {
       allow read: if false;
       allow create: if isSignedIn()
         && request.resource.data.reporterUid == request.auth.uid
-        && request.resource.data.targetType in ['post', 'user', 'comment', 'story', 'moment']
+        && request.resource.data.targetType in ['post', 'user', 'comment', 'story', 'moment', 'event']
         && request.resource.data.reason is string && request.resource.data.reason.size() >= 2 && request.resource.data.reason.size() <= 80;
       allow update, delete: if false;
     }
@@ -1277,6 +1278,174 @@ service cloud.firestore {
         && request.resource.data.toUid == resource.data.toUid
         && request.resource.data.spaceId == resource.data.spaceId;
       allow delete: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+    }
+
+    // 20. Events System (Prompt 18: private/friends/circle/space/public visibility enforced server-side)
+    function eventDoc(eventId) {
+      return get(/databases/$(database)/documents/events/$(eventId));
+    }
+
+    function isEventHostOrCoHost(data) {
+      return isSignedIn() && (
+        request.auth.uid == data.hostUid
+        || (('coHostUids' in data) && request.auth.uid in data.coHostUids)
+      );
+    }
+
+    function isEventFriendOfHost(hostUid) {
+      return isFollowing(request.auth.uid, hostUid)
+        || exists(/databases/$(database)/documents/friends/$(hostUid)/list/$(request.auth.uid));
+    }
+
+    function canReadEventData(data) {
+      return isSignedIn()
+        && !isBlockedEitherWay(request.auth.uid, data.hostUid)
+        && (
+          request.auth.uid == data.hostUid
+          || (('coHostUids' in data) && request.auth.uid in data.coHostUids)
+          || (('invitedUids' in data) && request.auth.uid in data.invitedUids)
+          || (('participantUids' in data) && request.auth.uid in data.participantUids)
+          || data.visibility == 'public'
+          || (data.visibility == 'friends' && isEventFriendOfHost(data.hostUid))
+          || (data.visibility == 'circle' && ('circleId' in data) && data.circleId is string && data.circleId.size() > 0 && isCircleMember(data.circleId))
+          || (data.visibility == 'space' && ('spaceId' in data) && data.spaceId is string && data.spaceId.size() > 0 && isSpaceMember(data.spaceId))
+        );
+    }
+
+    function isValidEventPayload(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && data.category in ['party', 'trip', 'meetup', 'study', 'sports', 'celebration', 'other']
+        && data.visibility in ['private', 'friends', 'circle', 'space', 'public']
+        && data.recurrence in ['none', 'weekly', 'monthly']
+        && data.status in ['scheduled', 'cancelled']
+        && data.coverGradientId in ['lavender', 'peach', 'mint', 'sky', 'rose', 'sunset']
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 800))
+        && (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 140))
+        && (!('mapLink' in data) || (data.mapLink is string && data.mapLink.size() <= 500))
+        && (!('onlineLink' in data) || (data.onlineLink is string && data.onlineLink.size() <= 500))
+        && (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 300))
+        && (!('timezoneId' in data) || (data.timezoneId is string && data.timezoneId.size() <= 80))
+        && data.startAtMs is int && data.startAtMs > 0
+        && data.endAtMs is int && data.endAtMs >= data.startAtMs
+        && data.capacity is int && data.capacity >= 0 && data.capacity <= 5000
+        && data.rsvpDeadlineMs is int && data.rsvpDeadlineMs >= 0
+        && (!('coHostUids' in data) || (data.coHostUids is list && data.coHostUids.size() <= 10))
+        && (!('invitedUids' in data) || (data.invitedUids is list && data.invitedUids.size() <= 100))
+        && (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() <= 500))
+        && (!('goingCount' in data) || (data.goingCount is int && data.goingCount >= 0))
+        && (!('maybeCount' in data) || (data.maybeCount is int && data.maybeCount >= 0))
+        && (!('notGoingCount' in data) || (data.notGoingCount is int && data.notGoingCount >= 0))
+        && (!('waitlistCount' in data) || (data.waitlistCount is int && data.waitlistCount >= 0))
+        && (!('guestsTotalCount' in data) || (data.guestsTotalCount is int && data.guestsTotalCount >= 0))
+        && (!('commentsCount' in data) || (data.commentsCount is int && data.commentsCount >= 0));
+    }
+
+    match /events/{eventId} {
+      allow read: if canReadEventData(resource.data);
+      allow create: if isSignedIn()
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.status == 'scheduled'
+        && isValidEventPayload(request.resource.data)
+        && (
+          request.resource.data.visibility != 'circle'
+          || (request.resource.data.circleId is string && request.resource.data.circleId.size() > 0 && isCircleMember(request.resource.data.circleId))
+        )
+        && (
+          request.resource.data.visibility != 'space'
+          || (request.resource.data.spaceId is string && request.resource.data.spaceId.size() > 0 && isSpaceMember(request.resource.data.spaceId))
+        )
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn() && (
+        // Host or co-host edit / cancel / pin announcement / manage invites & co-hosts
+        (
+          isEventHostOrCoHost(resource.data)
+          && request.resource.data.hostUid == resource.data.hostUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && isValidEventPayload(request.resource.data)
+          && request.resource.data.updatedAt is timestamp
+        )
+        // Allowed viewer updating RSVP counts / participantUids / commentsCount atomically
+        || (
+          canReadEventData(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'goingCount', 'maybeCount', 'notGoingCount', 'waitlistCount',
+            'guestsTotalCount', 'participantUids', 'commentsCount', 'updatedAt'
+          ])
+          && (!('goingCount' in request.resource.data) || (request.resource.data.goingCount is int && request.resource.data.goingCount >= 0))
+          && (!('maybeCount' in request.resource.data) || (request.resource.data.maybeCount is int && request.resource.data.maybeCount >= 0))
+          && (!('notGoingCount' in request.resource.data) || (request.resource.data.notGoingCount is int && request.resource.data.notGoingCount >= 0))
+          && (!('waitlistCount' in request.resource.data) || (request.resource.data.waitlistCount is int && request.resource.data.waitlistCount >= 0))
+          && (!('guestsTotalCount' in request.resource.data) || (request.resource.data.guestsTotalCount is int && request.resource.data.guestsTotalCount >= 0))
+          && (!('commentsCount' in request.resource.data) || (request.resource.data.commentsCount is int && request.resource.data.commentsCount >= 0))
+          && (resource.data.capacity == 0 || !('goingCount' in request.resource.data) || request.resource.data.goingCount <= resource.data.capacity || request.resource.data.goingCount <= resource.data.goingCount)
+        )
+      );
+      allow delete: if isSignedIn() && resource.data.hostUid == request.auth.uid;
+
+      // Strict self-only RSVP (host/co-host can delete to remove attendee)
+      match /rsvps/{rsvpUid} {
+        allow read: if canReadEventData(eventDoc(eventId).data) && (
+          rsvpUid == request.auth.uid
+          || isEventHostOrCoHost(eventDoc(eventId).data)
+          || !isBlockedEitherWay(request.auth.uid, rsvpUid)
+        );
+        allow create, update: if isSignedIn()
+          && canReadEventData(eventDoc(eventId).data)
+          && (
+            (
+              rsvpUid == request.auth.uid
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.status in ['going', 'maybe', 'not_going', 'waitlist']
+              && request.resource.data.guestCount is int
+              && request.resource.data.guestCount >= 0
+              && request.resource.data.guestCount <= 5
+              && request.resource.data.updatedAt is timestamp
+            )
+            || (
+              isEventHostOrCoHost(eventDoc(eventId).data)
+              && request.resource.data.uid == rsvpUid
+              && request.resource.data.status in ['going', 'maybe', 'not_going', 'waitlist']
+              && request.resource.data.updatedAt is timestamp
+            )
+          );
+        allow delete: if isOwner(rsvpUid) || isEventHostOrCoHost(eventDoc(eventId).data);
+      }
+
+      // Event discussion comments, nested replies, reactions & pinned host announcements
+      match /comments/{commentId} {
+        allow read: if canReadEventData(eventDoc(eventId).data)
+          && !isBlockedEitherWay(request.auth.uid, resource.data.authorUid);
+        allow create: if canReadEventData(eventDoc(eventId).data)
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1
+          && request.resource.data.text.size() <= 600
+          && (!('isPinned' in request.resource.data) || request.resource.data.isPinned == false || isEventHostOrCoHost(eventDoc(eventId).data))
+          && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+          && request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+        allow update: if isSignedIn() && canReadEventData(eventDoc(eventId).data) && (
+          (
+            resource.data.authorUid == request.auth.uid
+            && request.resource.data.authorUid == resource.data.authorUid
+            && request.resource.data.text is string
+            && request.resource.data.text.size() >= 1
+            && request.resource.data.text.size() <= 600
+          )
+          || (
+            isEventHostOrCoHost(eventDoc(eventId).data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned', 'updatedAt'])
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedByUids', 'likesCount', 'updatedAt'])
+          )
+        );
+        allow delete: if isSignedIn() && (
+          resource.data.authorUid == request.auth.uid
+          || isEventHostOrCoHost(eventDoc(eventId).data)
+        );
+      }
     }
 
     // Default deny everything else
