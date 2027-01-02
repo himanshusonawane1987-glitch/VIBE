@@ -1,12 +1,6 @@
 {
-  "versionCode": 21,
-  "versionName": "3.0",
-  "apkUrl": "https://github.com/himanshusonawane1987-glitch/VIBE/releases/download/v3.0/app-debug.apk",
-  "changelog": "Shared Spaces"
+  "versionCode": 22,
+  "versionName": "3.0.1",
+  "apkUrl": "https://github.com/himanshusonawane1987-glitch/VIBE/releases/download/v3.0.1/app-debug.apk",
+  "changelog": "Crash Fix"
 }
-
-
-
-
-
-
