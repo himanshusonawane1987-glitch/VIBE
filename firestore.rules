@@ -1448,6 +1448,24 @@ service cloud.firestore {
       }
     }
 
+    // 21. Universal Search History (Prompt 19: strictly owner-only, validated query length & cap)
+    // NOTE: Search queries across /users, /posts, /circles, /conversations, /events, and /spaces
+    // rely on each collection's own read rules above. Private content (DMs, private circles,
+    // private spaces, vault, /users/{uid}/private/*) is never exposed to unauthorized callers.
+    // Users setting discoverable=false are filtered in search discovery; /users/{uid}/private/*
+    // (email/account/prefs) remains strictly owner-only.
+    match /searchHistory/{uid}/items/{itemId} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.query is string
+        && request.resource.data.query.size() >= 1
+        && request.resource.data.query.size() <= 100
+        && request.resource.data.category in ['all', 'people', 'posts', 'circles', 'messages', 'events', 'spaces', 'notes_tasks', 'vault']
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.updatedAt <= request.time;
+      allow delete: if isOwner(uid);
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
