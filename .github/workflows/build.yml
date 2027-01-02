@@ -115,14 +115,14 @@ jobs:
           path: app-debug.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release v3.0
+      - name: Publish GitHub Release v3.0.1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v3.0 >/dev/null 2>&1; then
-            gh release upload v3.0 app-debug.apk --clobber
-            gh release edit v3.0 --title "VIBE v3.0" --notes "Shared Spaces"
+          if gh release view v3.0.1 >/dev/null 2>&1; then
+            gh release upload v3.0.1 app-debug.apk --clobber
+            gh release edit v3.0.1 --title "VIBE v3.0.1" --notes "Crash Fix"
           else
-            gh release create v3.0 app-debug.apk --title "VIBE v3.0" --notes "Shared Spaces"
+            gh release create v3.0.1 app-debug.apk --title "VIBE v3.0.1" --notes "Crash Fix"
           fi
-          echo "Release APK: https://github.com/${{ github.repository }}/releases/download/v3.0/app-debug.apk"
+          echo "Release APK: https://github.com/${{ github.repository }}/releases/download/v3.0.1/app-debug.apk"
